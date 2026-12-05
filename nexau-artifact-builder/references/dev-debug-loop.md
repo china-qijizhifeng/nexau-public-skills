@@ -2,7 +2,7 @@
 
 > 适用：已经按 SKILL.md 写好制品目录，想在自己的 NAC 环境里「改一下、部署、对话、看 trace」循环迭代。
 > 命令细节以独立的 `nac` skill 为准；本文只写实测过的结论和能直接抄的命令。
-> 下文示例地址 `https://nac-alpha.xiaobei.top` 只是示例，**换成你自己部署的 NAC 地址**。
+> 下文示例地址 `https://<your-nac-host>` 只是示例，**换成你自己部署的 NAC 地址**。
 
 ## 1. 安装 nac 命令行（0.4.x 实测）
 
@@ -25,7 +25,7 @@ irm https://download.xiaobei.top/nac-cli/install.ps1 | iex
 
 | 写法 | 是否生效 |
 |---|---|
-| 每条命令带 `--base-url https://nac-alpha.xiaobei.top` | 生效 |
+| 每条命令带 `--base-url https://<your-nac-host>` | 生效 |
 | `export NAC_BASE_URL=...` | 生效（推荐，写进 `~/.bashrc` / `~/.zshrc`） |
 | `export NORTH_ENV=dev`（= alpha 示例环境） | 生效（优先级低于 `--base-url` / `NAC_BASE_URL`） |
 | `nac.json` 里手写 `"base_url": "..."` | 生效，但只在该目录及子目录里生效；会被 `NAC_BASE_URL` / `NORTH_ENV` 盖掉（bashrc 里写了 `NAC_BASE_URL` 后，项目里的 `base_url` 就不起作用） |
@@ -34,7 +34,7 @@ irm https://download.xiaobei.top/nac-cli/install.ps1 | iex
 | `~/.nac/config.toml` | 不读（地址优先级：`--base-url`/`NAC_BASE_URL` > `NORTH_ENV` > `nac.json` > 默认正式环境） |
 
 ```bash
-export NAC_BASE_URL=https://nac-alpha.xiaobei.top   # 换成你自己的地址
+export NAC_BASE_URL=https://<your-nac-host>   # 换成你自己的地址
 ```
 
 ## 3. 两把钥匙，别混用

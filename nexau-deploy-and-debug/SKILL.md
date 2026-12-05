@@ -84,7 +84,7 @@ nac --version
 `nac` 不告诉它连哪就连默认的正式环境。把下面这行写进 `~/.bashrc` / `~/.zshrc`（下文用 alpha 公开地址做示例，**换成你自己部署的地址**）：
 
 ```bash
-export NAC_BASE_URL=https://nac-alpha.xiaobei.top
+export NAC_BASE_URL=https://<your-nac-host>
 nac api GET /api/auth/me --json   # 自检：200 = 令牌属于这个平台；401 = 地址或令牌不对
 # 注意 nac auth whoami 只显示本机存的令牌（打码），不连服务器、不显示地址，不能用来自检
 ```
