@@ -28,8 +28,8 @@ Trigger keywords: NAC, North Agent Cloud, agent 部署, agent 项目, nac 命令
 - **测试**: 冒烟测试、集成测试、压测 → `nac smoke`, `nac test`, `nac bench`
 - **IM 通道**: 绑定/管理飞书 bot → `nac channels`
 - **异步 / 长任务**: 不想挂住 HTTP、要把一次 run 当后台任务跟踪 → 见
-  [Async / long-running](#async--long-running-work--chat-is-the-trigger-events-is-the-channel).
-  **这是 NAC 支持、但默认参数会把你带进死路的一条路径**，动手前先读那一节。
+  [Async / long-running](#async--long-running-work--post-agent-apiruns).
+  **先看那一节的「各环境是否开启」；旧法的默认参数（stream:false）会把你带进死路**，动手前先读。
 
 ## 先装、先配地址、再用（0.4.x 实测，按顺序做）
 
@@ -49,13 +49,13 @@ nac --version
 > 脚本自己的注释和装完提示里写的是 `| sh`，那是错的，以这里为准。
 
 **2. 先配地址（最容易踩）**：零配置时 `nac` 默认连**官方正式环境（https://nac.xiaobei.top）**。你的令牌如果是别的环境的，会 401；
-如果恰好是正式环境的令牌，命令会**直接打到生产**。所以先决定连哪，再动手。下文 `nac-alpha.xiaobei.top` 只是示例，换成你自己的部署地址。
+如果恰好是正式环境的令牌，命令会**直接打到生产**。所以先决定连哪，再动手。下文 `<your-nac-host>` 只是示例，换成你自己的部署地址。
 
 | 写法（0.4.x 实测） | 是否生效 |
 |---|---|
-| 每条命令加 `--base-url https://nac-alpha.xiaobei.top`（或 `--north-env dev`） | 生效 |
-| `export NAC_BASE_URL=https://nac-alpha.xiaobei.top`（**推荐写进 `~/.bashrc` / `~/.zshrc`**） | 生效 |
-| `NORTH_ENV=dev`（dev = alpha，`beta`、`prod` 同理） | 生效 |
+| 每条命令加 `--base-url https://<your-nac-host>`（或 `--north-env <env>`） | 生效 |
+| `export NAC_BASE_URL=https://<your-nac-host>`（**推荐写进 `~/.bashrc` / `~/.zshrc`**） | 生效 |
+| `NORTH_ENV=<env>`（取值见 `nac --help`） | 生效 |
 | 在项目的 `nac.json` 里**手写** `"base_url": "..."` | 生效，但只在该目录及子目录里 |
 | `nac auth login --pat ... --base-url ...` | **不记地址**，只存令牌，下一条命令不带地址照样连正式环境 |
 | `nac init --base-url ...` | **不会**把地址写进 `nac.json`（只写 project_id），要自己编辑 |
@@ -66,14 +66,14 @@ nac --version
 
 **3. 两把钥匙**（用错的报错见下一节）：
 
-| | 访问令牌 `nacp_...` | API 密钥 `ak_xxx:sk_xxx` |
+| | 访问令牌 `<PAT>` | API 密钥 `<access_key>:<secret_key>` |
 |---|---|---|
 | 代表 | 你本人 | 一个项目 |
 | 用在 | 管理命令：projects / versions / environments / deploy / dev / keys / logs / traces / status | 对话命令：chat / smoke / test / bench |
 | 怎么拿 | 控制台个人菜单「访问令牌」自己建，再 `nac auth login --pat <令牌>`（Linux 存系统密钥环，只需一次） | 新项目自带一把 `default`：`nac keys list --json` 取 `id` 和 `access_key`，`nac keys secret <id>` 取 `secret_key`（随时可取回，不是只显示一次），自己拼成 `ak:sk` |
 
 > `nac keys secret <id>` **只返回 secret_key**，不含 access_key，要自己拼。
-> AK:SK **只写在单条对话命令前面**：`NAC_TOKEN="ak_xxx:sk_xxx" nac chat dev -m "你好" --json`。
+> AK:SK **只写在单条对话命令前面**：`NAC_TOKEN="<access_key>:<secret_key>" nac chat dev -m "你好" --json`。
 > 别 `export NAC_TOKEN=` 成 AK:SK，否则后面的 `nac deploy` / `nac dev` 全部 401。
 
 ## Decision tree
@@ -86,18 +86,18 @@ nac --version
 
 对话要等多久？
 ├── 短问答，等得起 → nac chat / POST /agent-api/chat（阻塞到跑完）
-└── 长任务，不想挂住连接 → chat 当扳机（**必须 stream:true**）+ /events 或 /runs 观测
-    └── ⚠️ stream 缺省是 false，那条路上 events 是空的 → 见 Async 一节
+└── 长任务，不想挂住连接 → POST /agent-api/runs（202 + run_id，可带 Idempotency-Key）+ GET /agent-api/runs/{run_id} 取结果
+    └── 该环境没开（404 KICK_ENDPOINT_DISABLED）才退回 chat + stream:true 旧法 → 见 Async 一节
 
 认证选哪个？
-├── 管理操作 (projects/versions/keys...) → PAT token（--token nacp_xxx）
-└── 对话操作 (chat/smoke/bench) → AK:SK（--token ak_xxx:sk_xxx）
+├── 管理操作 (projects/versions/keys...) → PAT token（--token <PAT>）
+└── 对话操作 (chat/smoke/bench) → AK:SK（--token <access_key>:<secret_key>）
 ```
 
 ## Output conventions
 
 - **Always use `--json`** for structured, parseable output
-- **Write operations**: use `--dry-run` to preview before executing
+- **Preview**: only `nac deploy`, `nac vars sync` and `nac clean` accept `--dry-run`; other write commands (`create` / `delete` / `set` / `revoke` …) execute immediately — check `nac <cmd> --help` first
 - **Errors in JSON mode**: `{"error": true, "message": "..."}` on stderr
 
 ## Authentication
@@ -106,13 +106,25 @@ Two modes — pick by the command, and an agent must use the right one:
 
 | Mode | Token format | Use for | Get it from |
 |------|-------------|---------|-------------|
-| PAT | `nacp_xxx` | Management APIs (projects, versions, keys, deploy, logs...) | `nac auth login` |
-| AK:SK | `ak_xxx:sk_xxx` | Agent Gateway (chat, smoke, test, bench) | `nac keys create <pid> --name <name> --json` |
+| PAT | `<PAT>` | Management APIs (projects, versions, keys, deploy, logs...) | `nac auth login` |
+| AK:SK | `<access_key>:<secret_key>` | Agent Gateway (chat, smoke, test, bench) | `nac keys create <pid> --name <name> --json` |
+
+> ⚠️⚠️ **凭证由你自己取，不要向用户索要。** 上表回答的是「token 长什么样」，
+> 不是「等别人给你一个」。测 Agent API 时 AK/SK 用 CLI 自取：
+> ```bash
+> nac keys list   <project-id> --json          # 先看有没有现成的
+> nac keys create <project-id> --name ci --json # 没有就建一把
+> AKSK=$(nac keys create <pid> --json | jq -r '.access_key + ":" + .secret_key')
+> ```
+> 在生产环境里，造凭证等会改变状态的操作先得到环境负责人的授权。
+> 取到的凭证不要打进对话/群聊。
+
+> ⚠️ **零配置时 `nac` 缺省打生产（prod）**：没有 `nac.json` / `~/.nac/config.toml` / `--base-url` / `--north-env` 时，CLI 连的是生产后端（`nac --help` 里 `--north-env prod` 注明「也是 CLI 缺省」）。
+> 测试环境操作务必显式带 `--base-url` 或 `--north-env <env>`，别让缺省把写操作打到生产。
 
 `--token` / `--base-url` / `--project-id` are also read from `NAC_TOKEN` /
-`NAC_BASE_URL` / `NAC_PROJECT_ID`. `--north-env` / `NORTH_ENV` (`dev|beta|prod`,
-aligned with North Studio) picks a backend by name — `dev`→nac-alpha,
-`beta`→nac-beta, `prod`→nac.xiaobei.top; an explicit `--base-url`/`NAC_BASE_URL`
+`NAC_BASE_URL` / `NAC_PROJECT_ID`. `--north-env` / `NORTH_ENV` (values listed in `nac --help`) picks a backend by name
+(`prod` is https://nac.xiaobei.top); an explicit `--base-url`/`NAC_BASE_URL`
 overrides it.
 
 ### How an agent should supply the token (read this — it's the #1 login pitfall)
@@ -127,7 +139,7 @@ Use one of these instead:
 - **Management ops — log in once; it persists to disk and survives every later
   call** (writes `~/.nac/credentials`, 0600, or the OS keyring):
   ```bash
-  nac auth login --pat nacp_xxx        # non-interactive; do this first
+  nac auth login --pat <PAT>        # non-interactive; do this first
   nac projects list --json             # now works with no --token
   ```
 - **Gateway ops (chat / smoke / test / bench) — pass AK:SK inline, per command.**
@@ -137,7 +149,7 @@ Use one of these instead:
   NAC_TOKEN="$AKSK" nac chat staging -m "..." --json     # or:  nac chat staging --token "$AKSK" ...
   ```
 - **One-off / scripting — inline env (or `--token`) on the same line.** Self-contained,
-  no cross-call state needed: `NAC_TOKEN=nacp_xxx nac versions list <pid> --json`.
+  no cross-call state needed: `NAC_TOKEN=<PAT> nac versions list <pid> --json`.
 
 Never mix the two modes: PAT on the gateway → 400 `Missing X-Project-Id header` (0.4.x); AK:SK on management → 401.
 
@@ -145,7 +157,7 @@ Never mix the two modes: PAT on the gateway → 400 `Missing X-Project-Id header
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| `chat` / `smoke` 报 **400 `Missing X-Project-Id header`** | 对话命令用了访问令牌（nacp_） | 改用 AK:SK，写在这条命令前面 |
+| `chat` / `smoke` 报 **400 `Missing X-Project-Id header`** | 对话命令用了访问令牌（访问令牌） | 改用 AK:SK，写在这条命令前面 |
 | `deploy` / `dev` / `projects` 等管理命令报 **401 `Unknown error`**（`nac dev` 表现为 `Failed to create ephemeral lane: 401`） | 环境变量 `NAC_TOKEN` 被设成了 AK:SK，顶掉了登录的令牌 | `unset NAC_TOKEN`，AK:SK 只放单条对话命令前 |
 | 对话命令 401 `INVALID_CREDENTIALS` | AK:SK 写错、拼错，或这把密钥已吊销 | `nac keys list --json` 核对 |
 | 不带地址的命令 401 | 令牌属于别的环境，而 CLI 默认连官方正式环境 | 见上面「先配地址」 |
@@ -161,15 +173,15 @@ On errors:
 | `nac status` | Project overview (environments + deploy status) | PAT |
 | `nac init` | Create nac.json in current directory | PAT |
 | `nac deploy <env>` | Pack → upload → deploy to persistent environment | PAT |
-| `nac dev` | Ephemeral lane development flow（实际行为和坑见下面「nac dev 实际行为」） | PAT |
+| `nac dev` | Ephemeral lane development flow (`--watch` / `--chat` are accepted but not implemented in 0.4.x; 实际行为和坑见下面「nac dev 实际行为」) | PAT |
 | `nac smoke` | Quick health check (single chat request) | AK:SK |
-| `nac chat <env> -m "..."` | Single-round chat with agent | AK:SK |
+| `nac chat <env> -m "..."` | Single-round chat with agent (also `--stdin` piped message, `--target <t>` execution target, `--distinct-id <id>` end-user identity — pass the original one when resuming a `--session` made elsewhere) | AK:SK |
 | `nac test <env>` | Run nac-tests.yaml test suite | AK:SK |
 | `nac bench <env>` | Pressure test with concurrent requests | AK:SK |
 | `nac logs` | Fetch recent logs | PAT |
-| `nac traces` | List traces | PAT |
+| `nac traces` | List traces (`--last 1h` time range, `--session`, `--limit`) | PAT |
 | `nac trace <id>` | View single trace | PAT |
-| `nac clean` | Clean up ephemeral environments early (server's TTL reconciler does this automatically) | PAT |
+| `nac clean` | Clean up ephemeral environments early (server's TTL reconciler does this automatically); `--all` sweeps every project you can access, `--dry-run` previews | PAT |
 
 ## nac dev 实际行为与推荐开发循环（0.4.3 / 0.4.4 实测）
 
@@ -184,7 +196,7 @@ On errors:
 ```bash
 nac environments create --name dev --json     # 只做一次
 nac deploy dev --yes                          # 改完文件就跑，十几秒到半分钟
-NAC_TOKEN="ak_xxx:sk_xxx" nac chat dev -m "你好" --json | jq -r '.content'
+NAC_TOKEN="<access_key>:<secret_key>" nac chat dev -m "你好" --json | jq -r '.content'
 ```
 
 聊天窗口想要图形界面，就用控制台的「试验场」。
@@ -210,7 +222,7 @@ nac environments delete dev-xxxx
   ```bash
   nac chat dev -m "上海天气" --json | jq '.messages[] | select(.tool_calls) | .tool_calls'
   ```
-- **`--last` / `--level` / `--grep`：alpha 实测服务端未生效，只返回最近 200 行，其他平台未验证**（CLI 会把它们交给服务端）。稳妥做法是 `--json` 后自己过滤：
+- **`--last` / `--level` / `--grep`：实测服务端未生效，只返回最近 200 行，其他平台未验证**（CLI 会把它们交给服务端）。稳妥做法是 `--json` 后自己过滤：
   ```bash
   nac logs dev --json | jq -r '.response.logs' | grep -v '"DEBUG"'
   nac logs dev --json | jq -r '.response.logs' | grep mock_weather
@@ -237,6 +249,8 @@ nac versions create <project-id> --tag v1.0 --json
 
 # Environments — persistent + ephemeral
 nac environments list <project-id> --json
+nac environments get <env-name> --json                                         # one env by name (project via --project-id / nac.json)
+nac environments releases <env-name> --json                                     # release history of an env
 nac environments create <project-id> --name staging --json                      # persistent
 nac environments create <project-id> --name lab --ttl 1h --json                 # ephemeral, TTL = 1h
 nac environments create <project-id> --name pr-preview --ttl 7d --json          # max TTL = 7d
@@ -262,7 +276,7 @@ nac llm list-available <project-id> --json      # models this project may use (p
 # Project default model: nac api PUT /api/projects/<pid> --body '{"default_llm_model":"<provider/model>"}'
 # `nac llm set` is the RETIRED project-level switch — current platforms return 410 with guidance.
 #
-# ⚠️ On newer platforms the whole `nac llm` group is gone, not just `set`:
+# ⚠️ On current platforms the whole `nac llm` group is gone, not just `set`:
 #   nac llm show          → 410 {"error":"Project-level LLM settings are deprecated..."}
 #   nac llm list-available → 404 (empty body)
 # To discover which model identifiers a project may actually use, read them off past traces —
@@ -271,8 +285,8 @@ nac llm list-available <project-id> --json      # models this project may use (p
 #   nac trace <id> --export --json -o t.json
 #   jq -r '.observations[] | select(.type=="GENERATION") | .input.model' t.json | sort -u
 # This is also the ONLY reliable way to confirm which model an agent really ran on: an unknown
-# `provider/model` in agent.yaml is silently graceful-fallback'd to the project default (a YAML
-# saying `default/Nex-N2-Pro` can execute as `multimode/Nex-N2-Pro` without any warning).
+# agent.yaml `provider/model` may not be what actually ran: see the fallback note under
+# "DO write `llm_config.model`" below.
 
 # Sessions
 nac sessions list <project-id> --json
@@ -284,6 +298,8 @@ nac sessions list <project-id> --json
 # API Keys
 nac keys list <project-id> --json
 nac keys create <project-id> --name "ci-key" --json
+nac keys secret <key-id> --project-id <project-id> --json   # reveal the full secret of an existing key
+nac keys reset  <key-id> --project-id <project-id> --json   # regenerate the secret (shown once)
 nac keys revoke <key-id> --project-id <project-id> --json   # key-id is positional; project via --project-id/nac.json
 
 # Channels
@@ -357,87 +373,100 @@ Both carry `.session_id`. When scripting against the raw endpoint, read
 body omits `stream`. That default has consequences well beyond the response shape — read the next
 section before using it for anything long-running.
 
-## Async / long-running work — chat is the trigger, `/events` is the channel
+## Async / long-running work — `POST /agent-api/runs`
 
-**NAC can be driven asynchronously.** You don't have to hold an HTTP connection open for the whole
-turn. But the async path exists **only on the streaming branch**, and `stream` defaults to
-`false` — so the obvious-looking "fire a normal chat, then poll for progress" lands on a path
-where the agent blocks the call *and* publishes no events at all.
+**NAC has a dedicated async endpoint.** You don't have to hold an HTTP connection open for the
+whole turn: kick a run, get a `run_id` back immediately, then poll or tail events.
+(Verified against the gateway source — if behaviour differs, trust the live response.)
 
-> ⚠️ **Two different things get called "async" here — don't stop at the first one.**
-> The platform's [Python 异步 Session 调用教程](https://nac.xiaobei.top/docs/async-session-python)
-> is `asyncio`-async: correct `stream: true`, `httpx.AsyncClient`, `async def` — but it drains the
-> SSE stream to completion *before* it polls, so the connection still stays up for the whole turn
-> and the poll only ever observes an already-terminal run. That is **not** the "don't hold the
-> connection" async described below. If your goal is to hand off a long turn and walk away, follow
-> this section, not that tutorial's main flow.
+### The official path
 
-| | `"stream": false` (the default) | `"stream": true` |
-|---|---|---|
-| HTTP call returns | only after the whole turn finishes; gateway caps it at 300s | at the first SSE frame |
-| `run_id` obtainable | **no** — the response body has no run id | yes, off the first `RUN_STARTED` |
-| `GET /sessions/{sid}/events` carries | **only one synthetic `USER_MESSAGE_RECEIVED`**, which has no `run_id` | full run lifecycle + token events |
+```
+POST /agent-api/runs            (AK:SK; optional header  Idempotency-Key: <≤255 chars>)
+  body: { session_id, distinct_id, messages, environment | version_tag | version_id | deployment_id,
+          [agent, targets, default_target, variables, source, client_request_id] }
+  → 202 { run_id, session_id, status:"submitted", dispatch_state:"dispatched"|"unconfirmed",
+          replayed:false, client_request_id? }
 
-This isn't a slow path, it's a dead one: on the platform side the event-bus tap is wired only
-into the streaming branch of the gateway proxy, and the runtime tracks `RUN_STARTED` only in its
-stream handler — the non-streaming branch publishes nothing. Measured on one prompt (2026-08-03,
-real cluster): non-streaming produced **1** event, streaming produced **62**; and a task that
-needed **0.11s** to hand back a `run_id` held the non-streaming HTTP call open for **34.85s**.
+GET  /agent-api/runs/{run_id}   (AK:SK, same project)
+  → 200 { run_id, session_id, status, response?, started_at_ns?, finished_at_ns? }
+```
 
-### The async pattern that works today (no platform change required)
+- `session_id` and `distinct_id` are **required**; the session must already exist (mint it first,
+  see "Raw APIs the CLI does not cover"). **There is no `stream` field** — the body rejects unknown
+  fields with 422 (only malformed JSON is a 400), so copy-pasting a chat body with `stream:true` fails.
+- `status` uses the A2A words: `submitted | working | input-required | completed | failed | canceled`.
+  `response` (the agent's final text) is only present once the run finished; otherwise decide by
+  `status`. A run id from another project returns 404.
+- **Idempotency is real, via the `Idempotency-Key` request header** (not a body field — an
+  `idempotency_key` in the body is a 422). Scope = project + caller + `distinct_id` + key.
+  - same key, same request (`messages` / `agent` / `targets` / `default_target` / `variables`)
+    after the first settled → `200` with `replayed:true` and the **original** `run_id`;
+  - same key while the first is still being dispatched → `409 IDEMPOTENT_KICK_IN_FLIGHT`,
+    original `run_id` in the `X-Run-Id` response header — retry later with the same key;
+  - same key, different request → `422 IDEMPOTENCY_KEY_REUSED`; key > 255 chars → `400 IDEMPOTENCY_KEY_TOO_LONG`.
+  Without a key every call starts a new run.
+- Other errors: `404 KICK_ENDPOINT_DISABLED` (endpoint switched off in this deployment),
+  `503 EVENT_BUS_UNAVAILABLE` (deployment has no event bus), `409 KICK_UNSUPPORTED_RUNTIME`
+  (this version's runtime can't take an externally minted run id — upload and deploy a **new** version with
+  `nac deploy <env>`; `nac versions redeploy` only restarts the same version and does not change this),
+  `429 KICK_DRAINER_CAPACITY` (gateway busy — retry shortly).
+- Cancel is still `POST /agent-api/stop` — **session-scoped**, takes no `run_id`. Live progress is
+  `GET /agent-api/sessions/{sid}/events` (SSE, resume with `?last_event_id=`); per-run list is
+  `GET /agent-api/sessions/{sid}/runs`.
+- Managed-agent versions are not served here (they have their own run endpoint).
+
+### Which environments have it on
+
+Whether it is enabled is configured by each environment's administrator. Check: call
+`POST /agent-api/runs` once — `404` with error code `KICK_ENDPOINT_DISABLED` means it is not
+enabled there (use the legacy fallback below); any other 404 body is unverified, do not conclude
+"not deployed". Whether a given deployed *version* contains the endpoint at all is not checked per
+environment.
+
+### Legacy fallback — `stream:true` chat, hang up after `RUN_STARTED`
+
+Only when `/agent-api/runs` is not available. (The TS SDK's `session.chat.trigger()` takes this legacy path: POST a streaming `/chat`, then cancel the body without reading it.) `stream` defaults to `false` on chat, and that default
+is a dead end for async: with `stream:false` the call blocks for the whole turn (gateway cap 300s),
+the response body has no run id, and `/events` carries only one synthetic `USER_MESSAGE_RECEIVED`
+(measured: 1 event vs 62 for streaming). The event-bus tap is wired only into the
+streaming branch.
 
 1. `POST /agent-api/chat` with **`"stream": true`** and `Accept: text/event-stream`.
 2. Read frames only until the first `RUN_STARTED` — that frame carries `run_id`.
 3. **Drop the connection.** `disconnect ≠ stop`: the gateway's drainer owns the upstream stream
-   and keeps consuming it, so the agent runs to completion. The *only* way
-   to actually cancel is `POST /agent-api/stop` — and that is **session-scoped**, it takes no
-   `run_id`.
-4. Track the run on either channel, by `run_id`:
-   - **Live (push)** — `GET /agent-api/sessions/{sid}/events`, SSE. Resume after a drop with
-     `?last_event_id=<id>` (or the `Last-Event-ID` header); an empty cursor means "new events
-     only, no backlog replay". ⚠️ Only lifecycle events carry `run_id` — content deltas don't,
-     so you cannot filter reply text by run.
-   - **Polling (pull)** — `GET /agent-api/sessions/{sid}/runs` →
-     `{"runs":[{"id":"run_…","status":"submitted|working|input-required|completed|failed|canceled",
-     "startedAt":…,"finishedAt":…,"traceId":…}]}`. This is the "treat a run as a background task"
-     shape. `…/actions` gives the per-run action stream, and **every action carries `runId`**.
-     ⚠️ **The two readers use different status vocabularies.** `/runs` returns the materialised
-     A2A words above; `/actions` still returns raw nexau words
-     (`ok` / `succeeded` / `error` / `stopped` / …) on its `entities.runs` map. Don't test for
-     `"completed"` against `/actions` — it won't match. Also note `entities.runs` is keyed **by**
-     run id and its values carry no `id` field, whereas `/runs` items do.
+   and keeps consuming it, so the agent runs to completion.
+4. Track the run by `run_id` on `…/events` (push; only lifecycle events carry `run_id`, content
+   deltas don't) or `GET /agent-api/sessions/{sid}/runs` (pull;
+   `{"runs":[{"id","status","startedAt","finishedAt","traceId"}]}`); `…/actions` gives the per-run
+   action stream and **every action carries `runId`**.
+   ⚠️ **The readers use different status vocabularies.** `/runs` and `/runs/{run_id}` return the
+   A2A words above; `/actions` still returns raw nexau words (`ok` / `succeeded` / `error` /
+   `stopped` / …) on its `entities.runs` map, keyed **by** run id with no `id` field in the values.
+   Don't test for `"completed"` against `/actions`.
 
-Both readers take the same AK:SK as chat, and both 404 for a session the credential doesn't own.
+⚠️ **No idempotency on this path.** Two identical chat POSTs produce two runs; the
+`409 SESSION_BUSY` lock only guards while a previous run is still going, not crash-then-retry.
+Persist `$RUN_ID` before anything that can crash and resume from the poll step.
 
-This is exactly what the TS SDK already ships as `session.chat.trigger()` — it POSTs with
-`stream: true` and cancels the response body without reading it
-. Runnable shell recipe:
-[Workflows → Async: fire and observe](references/workflows.md#async-fire-and-observe).
-
-### What is NOT available yet — do not design around it
-
-- **No idempotency.** Two byte-identical chat POSTs sent serially (the first already finished)
-  produce **two runs**, silently. The `409 SESSION_BUSY` you may have hit is a *session* lock that
-  only fires while a previous run is still going — it does **not** cover the crash-then-retry
-  window, which is precisely when you'd want idempotency.
-- **The kick response does not return a `run_id`.** Step 2 above is the only way to get one.
-- A dedicated async endpoint (`POST /agent-api/runs` → `202` + `run_id` + idempotency key) is
-  **proposed, not shipped** (under review). Build against the pattern above; treat that
-  endpoint as nonexistent until it appears in the gateway's route table.
+> ⚠️ The platform's Python 异步 Session 调用教程 is `asyncio`-async (correct `stream: true`,
+> `httpx.AsyncClient`) but drains the SSE stream to completion *before* polling, so the connection
+> still stays up for the whole turn. That is not the "don't hold the connection" async above.
 
 ### CLI coverage (thin — expect to use `nac api` / `curl`)
 
-`nac chat` does POST with `stream: true`, so its events *are* tapped — but it drains the stream to
-completion and its `--json` output does not surface the `run_id`. There is no `nac events` /
-`nac runs` command. Use the escape hatch for the polling half:
+`nac chat` drains the stream to completion and its `--json` output does not surface the `run_id`.
+There is no `nac events` / `nac runs` command. Use the escape hatch for the REST halves:
 
 ```bash
+NAC_TOKEN="$AK:$SK" nac api POST /agent-api/runs --body '{"session_id":"…","distinct_id":"…","messages":[…],"environment":"…"}' --json   # Idempotency-Key header: use curl instead
+NAC_TOKEN="$AK:$SK" nac api GET /agent-api/runs/$RUN_ID --json
 NAC_TOKEN="$AK:$SK" nac api GET /agent-api/sessions/$SID/runs --json
-NAC_TOKEN="$AK:$SK" nac api GET /agent-api/sessions/$SID/actions --json
 ```
 
-The two SSE halves (the `stream: true` kick, and tailing `/events`) have no CLI surface — use
-`curl`, as shown in the workflows recipe.
+`nac api` has no header option (only `--body`), so a kick that needs an `Idempotency-Key` must go
+through `curl`. SSE (`/events`) also has no CLI surface. Runnable recipe:
+[Workflows → Async: fire and observe](references/workflows.md#async-fire-and-observe).
 
 ## Variables on chat / smoke
 
@@ -513,7 +542,9 @@ stop_tools:
 **DO write `llm_config.model` when you want a specific model** — it is the one connection-adjacent
 field that is yours: full key `provider/model_name`（须是项目已授权模型，用 `nac llm list-available`
 查看）。不写 `model`（或整段省略 `llm_config`）就跟随项目默认模型。裸名 / 拼错 / 未授权**不会**让
-部署失败——runtime 静默优雅回落项目默认，且该段采样参数一并弃用（graceful fallback）。
+部署失败。
+
+Whether a wrong `model` falls back depends on the runtime: the Rust runtime (artifact declares `backend: nexau-rs` and the environment allows it) falls back only when the project has a visible model card and the platform injected a default model (only model, api_type and connection change; sampling params in agent.yaml are kept); the default Python runtime does not fall back at deploy time; with nothing to fall back to, every chat returns 422 `LLM_PROVIDER_UNROUTABLE`. Details: `nexau-artifact-builder` skill, `references/llm-config.md` §3.3.
 
 Keep **per-agent business parameters** in `llm_config`: `max_tokens` + `temperature` + (optionally) `top_p` / `frequency_penalty`.
 
@@ -532,7 +563,7 @@ Keep **per-agent business parameters** in `llm_config`: `max_tokens` + `temperat
 
 Single-line file containing semver string, e.g. `0.1.0`. 0.4.x 实测：`nac deploy` 打的版本标签是时间戳，**不读这个文件**；它只是你自己记版本用。
 
-## 写智能体制品时已验证的几点（alpha 实测）
+## 写智能体制品时已验证的几点（实测）
 
 - 自定义工具返回 `{"content": ...}`。
 - 在 `agent.yaml` 里声明 `skills` 后，`LoadSkill` 会自动注入，**不要手写**。

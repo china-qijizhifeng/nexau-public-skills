@@ -10,7 +10,7 @@ curl -fsSL https://download.xiaobei.top/nac-cli/install.sh | bash
 
 # 2. 先配地址（零配置默认连官方正式环境 https://nac.xiaobei.top！换成你自己的部署地址），再登录
 #    auth login / nac init 都不会记地址；~/.nac/config.toml 在 0.4.x 不生效（源码不读）
-export NAC_BASE_URL=https://nac-alpha.xiaobei.top     # 建议写进 ~/.bashrc 或 ~/.zshrc
+export NAC_BASE_URL=https://<your-nac-host>     # 建议写进 ~/.bashrc 或 ~/.zshrc
 #    令牌：控制台个人菜单「访问令牌」自己建
 nac auth login --pat <token>
 
@@ -72,10 +72,10 @@ nac keys create $PROJECT_ID --name "chat-key" --json
 # secret_key can be retrieved any time: nac keys secret <key-id> (revoke + recreate if leaked)
 
 # 8. Test
-nac --token "ak_xxx:sk_xxx" --project-id $PROJECT_ID smoke production --json
+nac --token "<access_key>:<secret_key>" --project-id $PROJECT_ID smoke production --json
 
 # 9. Chat
-nac --token "ak_xxx:sk_xxx" --project-id $PROJECT_ID chat production -m "hello" --json
+nac --token "<access_key>:<secret_key>" --project-id $PROJECT_ID chat production -m "hello" --json
 ```
 
 ## Debug a failing agent
@@ -90,7 +90,7 @@ nac --project-id $PID traces --json
 # 3. Look at specific trace
 nac trace <trace-id> --json
 
-# 4. Check logs（alpha 实测 --last/--level/--grep 服务端未生效，只返回最近 200 行，其他平台未验证；自己过滤）
+# 4. Check logs（实测 --last/--level/--grep 服务端未生效，只返回最近 200 行，其他平台未验证；自己过滤）
 nac --project-id $PID logs <env> --json | jq -r '.response.logs' | grep -v '"DEBUG"'
 
 # 5. Try a direct chat to reproduce
@@ -105,7 +105,7 @@ nac --token "ak:sk" --project-id $PID test <env> --json
 ```bash
 nac environments create --name dev --json      # 只做一次
 nac deploy dev --yes                           # 每次改完提示词 / 配置 / 工具都跑，十几秒到半分钟
-NAC_TOKEN="ak_xxx:sk_xxx" nac chat dev -m "你好" --json | jq -r .content     # 用单轮 -m 并加 --json；交互模式 0.4.x 遇中文会崩
+NAC_TOKEN="<access_key>:<secret_key>" nac chat dev -m "你好" --json | jq -r .content     # 用单轮 -m 并加 --json；交互模式 0.4.x 遇中文会崩
 nac traces --last 10m --limit 5                # Session 列对 chat 返回的 session_id
 nac trace <trace-id> --export --json -o t.json # 每次模型调用、工具入参与返回
 ```
@@ -118,7 +118,7 @@ nac trace <trace-id> --export --json -o t.json # 每次模型调用、工具入�
 # In CI pipeline after deploy:
 nac auth login --pat $NAC_TOKEN
 nac --token "$AK:$SK" --project-id $PID smoke <env> --timeout 30 --json
-# Exit code: 0=pass, 1=agent error, 2=timeout, 3=unreachable
+# Exit code: 0=pass (HTTP 2xx), 1=fail (non-2xx or network error), 2=timeout  (no other codes — see `nac smoke --help`)
 ```
 
 ## Pressure test before release
@@ -132,12 +132,13 @@ nac --token "ak:sk" --project-id $PID bench <env> \
 ## Async: fire and observe
 
 For a turn that takes longer than you're willing to hold a connection open. See SKILL.md
-§"Async / long-running work" for why `stream: true` is not optional here — with the default
-`stream: false` the call blocks for the whole turn **and** `/events` stays empty.
+§"Async / long-running work" for the endpoint contract, error codes and per-environment
+availability. Official path: `POST /agent-api/runs` → `202 + run_id`, then poll
+`GET /agent-api/runs/{run_id}` (or tail `/events`).
 
 ```bash
-BASE=https://nac.xiaobei.top
-AK=ak_xxx; SK=sk_xxx; PID=<project-id>; ENV=production
+BASE=<your NAC base URL>
+AK=<access_key>; SK=<secret_key>; PID=<project-id>; ENV=production
 
 # 1. Mint a session (you cannot invent a session id — see SKILL.md §Raw APIs)
 SID=$(curl -sS -u "$AK:$SK" -X POST \
@@ -145,27 +146,34 @@ SID=$(curl -sS -u "$AK:$SK" -X POST \
   -H 'Content-Type: application/json' -H "X-Project-Id: $PID" \
   -d '{"distinct_id":"batch-worker-1"}' | jq -r .session_id)
 
-# 2. Kick the run, read ONLY until the first RUN_STARTED, then hang up.
-#    disconnect != stop — the agent keeps running server-side.
-RUN_ID=$(curl -sSN -u "$AK:$SK" -X POST "$BASE/agent-api/chat" \
-  -H 'Content-Type: application/json' -H 'Accept: text/event-stream' \
-  -d "{\"stream\":true,\"session_id\":\"$SID\",\"environment\":\"$ENV\",
+# 2. Kick the run. Returns 202 immediately with run_id; the agent runs server-side.
+#    Pick the Idempotency-Key BEFORE the call and persist it, so a crash-then-retry
+#    resends the same key (same key + same body -> 200, replayed:true, same run_id).
+#    NO "stream" field here — unknown body fields are rejected with 422.
+IDEM=$(uuidgen)
+RESP=$(curl -sS -u "$AK:$SK" -X POST "$BASE/agent-api/runs" \
+  -H 'Content-Type: application/json' -H "Idempotency-Key: $IDEM" \
+  -d "{\"session_id\":\"$SID\",\"environment\":\"$ENV\",
        \"distinct_id\":\"batch-worker-1\",
-       \"messages\":[{\"role\":\"user\",\"content\":\"<long task>\"}]}" \
-  | grep -m1 '"RUN_STARTED"' | sed 's/^data: //' | jq -r .run_id)
-echo "kicked $RUN_ID"          # typically < 0.3s
+       \"messages\":[{\"role\":\"user\",\"content\":\"<long task>\"}]}")
+RUN_ID=$(echo "$RESP" | jq -r .run_id)    # {run_id, session_id, status:"submitted", dispatch_state, replayed}
+echo "kicked $RUN_ID"
 
-# 3a. Poll — the "background task" shape. Terminal states:
-#     completed | failed | canceled  (in-flight: submitted | working | input-required)
-until [ "$(NAC_TOKEN="$AK:$SK" nac api GET "/agent-api/sessions/$SID/runs" --json \
-       | jq -r --arg r "$RUN_ID" '.body.runs[] | select(.id==$r) | .status')" \
-       = completed ]; do sleep 2; done
+# 3a. Poll the result — same shape idea as chat: status + response (response only once finished).
+#     Terminal states: completed | failed | canceled  (in-flight: submitted | working | input-required)
+while :; do
+  ST=$(curl -sS -u "$AK:$SK" "$BASE/agent-api/runs/$RUN_ID" | jq -r .status)
+  case "$ST" in completed|failed|canceled) break ;; esac
+  sleep 2
+done
+echo "run ended: $ST"
+curl -sS -u "$AK:$SK" "$BASE/agent-api/runs/$RUN_ID" | jq -r .response
 
 # 3b. …or tail the live channel instead. Empty cursor = new events only, no backlog.
 #     Reconnect with ?last_event_id=<the SSE `id:` you last saw> to resume without gaps.
 curl -sSN -u "$AK:$SK" "$BASE/agent-api/sessions/$SID/events"
 
-# 4. Read the result: every action carries runId, so filter this run's slice
+# 4. Per-run action stream: every action carries runId, so filter this run's slice
 NAC_TOKEN="$AK:$SK" nac api GET "/agent-api/sessions/$SID/actions" --json \
   | jq --arg r "$RUN_ID" '.body.entities.actions | map(select(.runId==$r))'
 
@@ -175,10 +183,35 @@ curl -sS -u "$AK:$SK" -X POST "$BASE/agent-api/stop" \
   -d "{\"session_id\":\"$SID\",\"distinct_id\":\"batch-worker-1\"}"
 ```
 
-⚠️ **There is no idempotency.** If step 2 dies and you retry, you get a *second* run — the
-`409 SESSION_BUSY` lock only guards the window where the first run is still going. Persist
-`$RUN_ID` before doing anything that could crash, and on restart resume from step 3 rather than
-re-firing step 2.
+If step 2 returns `404 KICK_ENDPOINT_DISABLED` the environment has not turned the endpoint on —
+use the legacy recipe below. `409 IDEMPOTENT_KICK_IN_FLIGHT` means the first call with that key is
+still being dispatched: read `X-Run-Id` from the response headers and retry later with the same key.
+
+### Legacy fallback: `stream:true` chat, hang up after `RUN_STARTED`
+
+Only for environments where `/agent-api/runs` is not enabled. **No idempotency on this path**: a
+retry after a crash creates a second run, so persist `$RUN_ID` before anything that can crash and
+resume from step 3 instead of re-firing.
+
+```bash
+# Same session as above. Read ONLY until the first RUN_STARTED, then hang up.
+# disconnect != stop — the agent keeps running server-side.
+RUN_ID=$(curl -sSN -u "$AK:$SK" -X POST "$BASE/agent-api/chat" \
+  -H 'Content-Type: application/json' -H 'Accept: text/event-stream' \
+  -d "{\"stream\":true,\"session_id\":\"$SID\",\"environment\":\"$ENV\",
+       \"distinct_id\":\"batch-worker-1\",
+       \"messages\":[{\"role\":\"user\",\"content\":\"<long task>\"}]}" \
+  | grep -m1 '"RUN_STARTED"' | sed 's/^data: //' | jq -r .run_id)
+
+# Poll via the session's run list (A2A status words):
+while :; do
+  ST=$(NAC_TOKEN="$AK:$SK" nac api GET "/agent-api/sessions/$SID/runs" --json \
+       | jq -r --arg r "$RUN_ID" '.body.runs[] | select(.id==$r) | .status')
+  case "$ST" in completed|failed|canceled) break ;; esac
+  sleep 2
+done
+echo "run ended: $ST"
+```
 
 ## Ephemeral lane for short-lived testing
 
@@ -222,11 +255,10 @@ nac api PUT /api/projects/$PID --body '{"default_llm_model":"<provider/model_nam
 nac llm show $PID --json              # verify
 ```
 
-A bare name / typo / unauthorized `model` does **not** fail the deploy — runtime silently falls
-back to the project default (graceful fallback), so double-check the full key against
-`nac llm list-available`.
+A bare name / typo / unauthorized `model` does **not** fail the deploy, so double-check the full
+key against `nac llm list-available`. Whether a wrong `model` falls back depends on the runtime: the Rust runtime (artifact declares `backend: nexau-rs` and the environment allows it) falls back only when the project has a visible model card and the platform injected a default model (only model, api_type and connection change; sampling params in agent.yaml are kept); the default Python runtime does not fall back at deploy time; with nothing to fall back to, every chat returns 422 `LLM_PROVIDER_UNROUTABLE`. Details: `nexau-artifact-builder` skill, `references/llm-config.md` §3.3.
 
-> **Older platforms only**: the old project-level system/custom switch
+> **Older platform versions only**: the old project-level system/custom switch
 > (`nac llm set`, `nac vars set LLM_BASE_URL/LLM_API_KEY/...` + `PUT /api/projects/<pid>/llm-settings`)
 > is retired — current platforms return **410 Gone**. Custom LLM endpoints are no longer
 > configurable at project level; connection credentials are platform-managed. For a

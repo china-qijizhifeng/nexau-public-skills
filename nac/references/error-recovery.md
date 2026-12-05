@@ -17,9 +17,8 @@ When a `nac` command fails, use this table to determine the next action.
 | `API error (422)` | Missing required field | Check command args with `nac <command> --help` |
 | `HTTP request failed` | Network error or server down | Check: `nac api GET /api/projects --json` |
 | `error decoding response body` | SDK struct doesn't match API response | Try `nac api GET <path> --json` to see raw response |
-| `smoke` exit code 1 | Agent returned error | Check trace: `nac --project-id <pid> traces --json` |
+| `smoke` exit code 1 | Non-2xx HTTP response or network error (e.g. env not deployed → `VERSION_TAG_NOT_FOUND`) | Check env name / trace: `nac --project-id <pid> traces --json` |
 | `smoke` exit code 2 | Timeout | Increase: `nac smoke --timeout 60` |
-| `smoke` exit code 3 | Environment not deployed | Deploy first or check env name |
 | `invalid --ttl value '<x>'` | humantime parse error before HTTP call | Use `60s`, `5m`, `1h`, `72h`, `7d` |
 | `ttl_seconds must be between 60 and 604800` | Server-side range check | TTL must be in `[60s, 7d]` |
 | `Only environments with TTL can be extended` (409) | Tried `nac env extend` on a persistent env | Persistent envs don't auto-expire; just keep using it |
@@ -55,7 +54,7 @@ nac keys list <pid> --json
 # Step 3: If no usable key, create one
 nac keys create <pid> --name "debug-key" --json
 # Step 4: Chat with AK:SK
-nac --token "ak_xxx:sk_xxx" --project-id <pid> chat <env> -m "test" --json
+nac --token "<access_key>:<secret_key>" --project-id <pid> chat <env> -m "test" --json
 ```
 
 ### "Deploy seems broken"
@@ -100,7 +99,7 @@ nac environments delete <环境名>
 日常开发建议不用 nac dev：`nac environments create --name dev` 一次，之后 `nac deploy dev --yes`。
 
 ### "Ephemeral lane keeps disappearing"
-By design — server-side reconciler deletes envs when `expires_at` lapses.
+By design — the server-side reconciler deletes envs when `expires_at` lapses.
 ```bash
 # Check expires_at
 nac environments list <pid> --json | jq '.[].expires_at'

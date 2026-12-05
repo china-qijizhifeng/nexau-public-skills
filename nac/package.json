@@ -3,6 +3,7 @@
   "version": "0.4.4",
   "description": "Claude Code skill for NAC (North Agent Cloud) CLI",
   "license": "MIT",
+  "repository": "https://github.com/china-qijizhifeng/nac-sdk",
   "keywords": [
     "claude-code-skill",
     "nac",
